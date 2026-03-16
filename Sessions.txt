@@ -1,0 +1,102 @@
+import { useState, useEffect } from "react";
+import { Signal } from "@/entities/Signal";
+
+const SESSION_NAMES = ["Asia", "London", "New York", "Off-Hours"];
+
+function fmtPrice(v) {
+  if (v == null || v === "") return "—";
+  const n = parseFloat(v);
+  if (isNaN(n)) return String(v);
+  if (n >= 100) return n.toFixed(2);
+  if (n >= 1)   return n.toFixed(4);
+  return n.toFixed(5);
+}
+
+function SessionCard({ name, trades }) {
+  if (!trades.length) return null;
+  const wins   = trades.filter(t => t.outcome === "WIN");
+  const losses = trades.filter(t => t.outcome === "LOSS");
+  const open   = trades.filter(t => t.outcome === "OPEN");
+  const closed = trades.filter(t => t.outcome !== "OPEN");
+  const wr     = closed.length ? (wins.length / closed.length * 100).toFixed(1) : "—";
+
+  return (
+    <div className="session-card">
+      <div className="session-name">{name}</div>
+      <div className="session-stats">
+        <span className="ss-item"><span className="ss-val">{trades.length}</span><span className="ss-label">Total</span></span>
+        <span className="ss-item"><span className="ss-val green">{wins.length}</span><span className="ss-label">Wins</span></span>
+        <span className="ss-item"><span className="ss-val red">{losses.length}</span><span className="ss-label">Losses</span></span>
+        <span className="ss-item"><span className="ss-val">{open.length}</span><span className="ss-label">Open</span></span>
+        <span className="ss-item">
+          <span className={`ss-val ${wr !== "—" && parseFloat(wr) >= 50 ? "green" : "red"}`}>
+            {wr}{wr !== "—" ? "%" : ""}
+          </span>
+          <span className="ss-label">Win %</span>
+        </span>
+      </div>
+      <table className="data-table sess-table">
+        <thead>
+          <tr><th>Time</th><th>Symbol</th><th>Type</th><th>Entry</th><th>Label</th><th>Outcome</th></tr>
+        </thead>
+        <tbody>
+          {[...trades].reverse().map(t => (
+            <tr key={t.id}>
+              <td className="td-muted">{t.time || "—"}</td>
+              <td><strong>{t.symbol}</strong></td>
+              <td><span className={`pill pill-${(t.type || "").toLowerCase()}`}>{t.type}</span></td>
+              <td>{fmtPrice(t.entry)}</td>
+              <td><span className={`label-chip ${t.trend_aligned ? "chip-aligned" : "chip-counter"}`}>{t.trend_aligned ? "Aligned" : "Counter"}</span></td>
+              <td><span className={`outcome-chip outcome-${(t.outcome || "open").toLowerCase()}`}>{t.outcome || "OPEN"}</span></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+export default function Sessions() {
+  const [trades, setTrades] = useState([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    loadTrades();
+    const interval = setInterval(loadTrades, 30000);
+    return () => clearInterval(interval);
+  }, []);
+
+  async function loadTrades() {
+    const data = await Signal.list("-createdAt", 500);
+    setTrades(data);
+    setLoading(false);
+  }
+
+  if (loading) return <div className="loading-spinner">⏳ Loading sessions…</div>;
+
+  const hasData = trades.length > 0;
+
+  return (
+    <div>
+      <div className="page-header">
+        <h1 className="page-title">Trades by Session</h1>
+      </div>
+      {!hasData ? (
+        <div className="empty-state">
+          <div className="empty-icon">🕐</div>
+          <p>Session data will appear once trades are recorded.</p>
+        </div>
+      ) : (
+        <div className="session-cards">
+          {SESSION_NAMES.map(name => (
+            <SessionCard
+              key={name}
+              name={name}
+              trades={trades.filter(t => (t.session || "").includes(name))}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

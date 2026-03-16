@@ -1,0 +1,60 @@
+{
+  "name": "Signal",
+  "type": "object",
+  "properties": {
+    "symbol": {
+      "type": "string",
+      "enum": ["XAU/USD", "GBP/USD", "SPY", "QQQ"],
+      "description": "Trading symbol"
+    },
+    "type": {
+      "type": "string",
+      "enum": ["BUY", "SELL"],
+      "description": "Signal type"
+    },
+    "session": {
+      "type": "string",
+      "description": "Trading session (Asia, London, New York, Off-Hours)"
+    },
+    "entry": {
+      "type": "number",
+      "description": "Entry price"
+    },
+    "sl": {
+      "type": "number",
+      "description": "Stop loss price"
+    },
+    "trailing_stop": {
+      "type": "number",
+      "description": "Trailing stop price"
+    },
+    "trend": {
+      "type": "string",
+      "enum": ["BULLISH", "BEARISH"],
+      "description": "Market trend"
+    },
+    "trend_aligned": {
+      "type": "boolean",
+      "description": "Whether signal is aligned with trend"
+    },
+    "rsi": {
+      "type": "number",
+      "description": "RSI value at signal time"
+    },
+    "label": {
+      "type": "string",
+      "description": "Signal label (Aligned/Counter)"
+    },
+    "outcome": {
+      "type": "string",
+      "enum": ["WIN", "LOSS", "OPEN"],
+      "default": "OPEN",
+      "description": "Trade outcome"
+    },
+    "time": {
+      "type": "string",
+      "description": "Signal timestamp string"
+    }
+  },
+  "required": ["symbol", "type", "session", "entry"]
+}

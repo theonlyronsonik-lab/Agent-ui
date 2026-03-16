@@ -1,0 +1,173 @@
+import { useState, useEffect } from "react";
+import { useSignalEngine, SYMBOLS } from "@/hooks/useSignalEngine";
+import { Signal } from "@/entities/Signal";
+
+function fmtPrice(v) {
+  if (v == null || v === "") return "—";
+  const n = parseFloat(v);
+  if (isNaN(n)) return String(v);
+  if (n >= 100) return n.toFixed(2);
+  if (n >= 1)   return n.toFixed(4);
+  return n.toFixed(5);
+}
+
+function MarketCard({ sym, info, lastSignal, activeTrade }) {
+  const rsi = info?.rsi;
+  const rsiClass = rsi != null ? (rsi < 30 ? "rsi-low" : rsi > 70 ? "rsi-high" : "") : "";
+
+  return (
+    <div className="card">
+      <div className="card-top">
+        <div>
+          <div className="card-symbol">{sym}</div>
+          <div className={`card-trend ${info?.trend === "BULLISH" ? "trend-bull" : info?.trend === "BEARISH" ? "trend-bear" : "trend-na"}`}>
+            {info?.trend === "BULLISH" ? "▲ BULLISH" : info?.trend === "BEARISH" ? "▼ BEARISH" : "— SCANNING…"}
+          </div>
+        </div>
+        <div className={`card-badge ${activeTrade ? "badge-" + activeTrade.type.toLowerCase() : "badge-none"}`}>
+          {activeTrade ? activeTrade.type + " ACTIVE" : "NO POSITION"}
+        </div>
+      </div>
+
+      <div className="card-metrics">
+        <div className="metric">
+          <div className="metric-label">PRICE</div>
+          <div className="metric-value">{info?.error ? "ERR" : fmtPrice(info?.price)}</div>
+        </div>
+        <div className="metric">
+          <div className="metric-label">RSI (14)</div>
+          <div className={`metric-value ${rsiClass}`}>{rsi != null ? rsi.toFixed(1) : "—"}</div>
+        </div>
+        <div className="metric">
+          <div className="metric-label">SMA 200</div>
+          <div className="metric-value">{fmtPrice(info?.sma200)}</div>
+        </div>
+        <div className="metric">
+          <div className="metric-label">ATR (14)</div>
+          <div className="metric-value">{fmtPrice(info?.atr)}</div>
+        </div>
+      </div>
+
+      <div className="rsi-track">
+        <div
+          className={`rsi-fill ${rsi != null ? (rsi < 30 ? "fill-low" : rsi > 70 ? "fill-high" : "fill-mid") : "fill-mid"}`}
+          style={{ width: rsi != null ? Math.min(rsi, 100) + "%" : "0%" }}
+        />
+        <span className="rsi-os">OS</span>
+        <span className="rsi-ob">OB</span>
+      </div>
+
+      {activeTrade && (
+        <div className={`card-trade trade-${activeTrade.type.toLowerCase()}`}>
+          <div className="trade-row">
+            <span className="trade-label">Entry</span>
+            <span>{fmtPrice(activeTrade.entry)}</span>
+            <span className="trade-label">SL</span>
+            <span>{fmtPrice(activeTrade.sl)}</span>
+            <span className="trade-label">T.Stop</span>
+            <span>{fmtPrice(activeTrade.trailing_stop)}</span>
+          </div>
+          <span className={`trade-tag ${activeTrade.trend_aligned ? "tag-aligned" : "tag-counter"}`}>
+            {activeTrade.label || (activeTrade.trend_aligned ? "Aligned" : "Counter")}
+          </span>
+        </div>
+      )}
+
+      <div className="card-footer">
+        {lastSignal ? (
+          <span>
+            Last: <strong className={lastSignal.type === "BUY" ? "green" : "red"}>{lastSignal.type}</strong> @ {lastSignal.time}
+          </span>
+        ) : (
+          <span>No signals yet</span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export default function Dashboard() {
+  const { marketData, sessions, lastScan, scanning, logs, scan } = useSignalEngine();
+  const [dbSignals, setDbSignals] = useState([]);
+  const [showLogs, setShowLogs] = useState(false);
+
+  useEffect(() => {
+    loadSignals();
+    const interval = setInterval(loadSignals, 30000);
+    return () => clearInterval(interval);
+  }, []);
+
+  async function loadSignals() {
+    const data = await Signal.list("-createdAt", 200);
+    setDbSignals(data);
+  }
+
+  function getLastSignal(sym) {
+    return dbSignals.find(s => s.symbol === sym) || null;
+  }
+
+  function getActiveTrade(sym) {
+    return dbSignals.find(s => s.symbol === sym && s.outcome === "OPEN") || null;
+  }
+
+  return (
+    <div>
+      <div className="page-header">
+        <h1 className="page-title">Market Overview</h1>
+        <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+          {sessions.map(s => (
+            <span key={s} className={`sess-pill ${s === "Off-Hours" ? "sess-pill-inactive" : "sess-pill-active"}`}>{s}</span>
+          ))}
+          <button
+            onClick={scan}
+            disabled={scanning}
+            style={{
+              padding: "6px 16px", borderRadius: 6, border: "1px solid var(--border2)",
+              background: scanning ? "var(--bg4)" : "var(--green-dim)", color: scanning ? "var(--muted)" : "var(--green)",
+              cursor: scanning ? "not-allowed" : "pointer", fontSize: "0.8rem", fontWeight: 600,
+            }}
+          >
+            {scanning ? "⏳ Scanning…" : "⟳ Scan Now"}
+          </button>
+          <button
+            onClick={() => setShowLogs(v => !v)}
+            style={{
+              padding: "6px 12px", borderRadius: 6, border: "1px solid var(--border)",
+              background: "none", color: "var(--muted2)", cursor: "pointer", fontSize: "0.75rem",
+            }}
+          >
+            {showLogs ? "Hide Logs" : "Show Logs"}
+          </button>
+        </div>
+      </div>
+
+      {lastScan && (
+        <div style={{ fontSize: "0.72rem", color: "var(--muted)", marginBottom: 16 }}>
+          Last scan: {lastScan} · Auto-scans every 5 min
+        </div>
+      )}
+
+      {showLogs && logs.length > 0 && (
+        <div style={{
+          background: "var(--bg2)", border: "1px solid var(--border)", borderRadius: 8,
+          padding: 12, marginBottom: 20, maxHeight: 160, overflowY: "auto",
+          fontFamily: "monospace", fontSize: "0.72rem", color: "var(--muted2)",
+        }}>
+          {logs.map((l, i) => <div key={i}>{l}</div>)}
+        </div>
+      )}
+
+      <div className="cards-grid">
+        {SYMBOLS.map(sym => (
+          <MarketCard
+            key={sym}
+            sym={sym}
+            info={marketData[sym]}
+            lastSignal={getLastSignal(sym)}
+            activeTrade={getActiveTrade(sym)}
+          />
+        ))}
+      </div>
+    </div>
+  );
+}

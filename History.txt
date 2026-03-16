@@ -1,0 +1,22 @@
+import { useState, useEffect } from "react";
+import { Signal } from "@/entities/Signal";
+
+function fmtPrice(v) {
+  if (v == null || v === "") return "—";
+  const n = parseFloat(v);
+  if (isNaN(n)) return String(v);
+  if (n >= 100) return n.toFixed(2);
+  if (n >= 1)   return n.toFixed(4);
+  return n.toFixed(5);
+}
+
+export default function History() {
+  const [signals, setSignals] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [updating, setUpdating] = useState(null);
+
+  useEffect(() => {
+    loadSignals();
+    const interval = setInterval(loadSignals, 30000);
+    return () => clearInterval(interval);
+  }, []);

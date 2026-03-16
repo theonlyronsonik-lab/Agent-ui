@@ -1,0 +1,292 @@
+import { useState, useEffect, useRef, useCallback } from "react";
+import axios from "axios";
+import { Signal } from "@/entities/Signal";
+
+const TWELVE_API_KEY = "d143e9bb8b0c4d7487872fd699280bde";
+const TELEGRAM_TOKEN = "7964075094:AAEvEVE2MRke1CXgcoQkr6xqCNf_bzK94J4";
+const CHAT_ID = "6599172354";
+const ALERT_EMAIL = "ronfxtrades@gmail.com";
+
+export const SYMBOLS = ["XAU/USD", "GBP/USD", "SPY", "QQQ"];
+const INTERVAL = "5min";
+const ATR_SL_MULT = 1.5;
+const ATR_TS_MULT = 2.0;
+const COOLDOWN_MS = 15 * 60 * 1000;
+
+// ── Sessions ─────────────────────────────────────────────
+export function getSessions() {
+  const hour = new Date().getUTCHours();
+  const s = [];
+  if (hour >= 2 && hour <= 10) s.push("Asia");
+  if (hour >= 7 && hour <= 16) s.push("London");
+  if (hour >= 13 && hour <= 22) s.push("New York");
+  return s.length ? s : ["Off-Hours"];
+}
+
+function isHighQuality(trendAligned) {
+  const hour = new Date().getUTCHours();
+  return trendAligned && hour >= 13 && hour <= 22;
+}
+
+// ── Indicators ───────────────────────────────────────────
+function calcRSI(closes, period = 14) {
+  if (closes.length < period + 1) return null;
+  let avgGain = 0, avgLoss = 0;
+  for (let i = 1; i <= period; i++) {
+    const d = closes[i] - closes[i - 1];
+    if (d >= 0) avgGain += d; else avgLoss -= d;
+  }
+  avgGain /= period; avgLoss /= period;
+  for (let i = period + 1; i < closes.length; i++) {
+    const d = closes[i] - closes[i - 1];
+    avgGain = (avgGain * (period - 1) + Math.max(d, 0)) / period;
+    avgLoss = (avgLoss * (period - 1) + Math.max(-d, 0)) / period;
+  }
+  if (avgLoss === 0) return 100;
+  return parseFloat((100 - 100 / (1 + avgGain / avgLoss)).toFixed(2));
+}
+
+function calcRSISeries(closes, period = 14) {
+  const out = new Array(period).fill(null);
+  if (closes.length < period + 1) return out;
+  let avgGain = 0, avgLoss = 0;
+  for (let i = 1; i <= period; i++) {
+    const d = closes[i] - closes[i - 1];
+    if (d >= 0) avgGain += d; else avgLoss -= d;
+  }
+  avgGain /= period; avgLoss /= period;
+  out.push(avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss));
+  for (let i = period + 1; i < closes.length; i++) {
+    const d = closes[i] - closes[i - 1];
+    avgGain = (avgGain * (period - 1) + Math.max(d, 0)) / period;
+    avgLoss = (avgLoss * (period - 1) + Math.max(-d, 0)) / period;
+    out.push(avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss));
+  }
+  return out;
+}
+
+function calcSMA200(closes) {
+  if (closes.length < 200) return null;
+  const s = closes.slice(-200).reduce((a, b) => a + b, 0);
+  return parseFloat((s / 200).toFixed(5));
+}
+
+function calcATR(highs, lows, closes, period = 14) {
+  if (closes.length < period + 1) return null;
+  const trs = [];
+  for (let i = 1; i < closes.length; i++) {
+    trs.push(Math.max(highs[i] - lows[i], Math.abs(highs[i] - closes[i - 1]), Math.abs(lows[i] - closes[i - 1])));
+  }
+  return parseFloat((trs.slice(-period).reduce((a, b) => a + b, 0) / period).toFixed(5));
+}
+
+function pivotLows(arr, left = 5, right = 5) {
+  const p = [];
+  for (let i = left; i < arr.length - right; i++) {
+    if (arr[i] === Math.min(...arr.slice(i - left, i + right + 1))) p.push(i);
+  }
+  return p;
+}
+
+function pivotHighs(arr, left = 5, right = 5) {
+  const p = [];
+  for (let i = left; i < arr.length - right; i++) {
+    if (arr[i] === Math.max(...arr.slice(i - left, i + right + 1))) p.push(i);
+  }
+  return p;
+}
+
+function bullishDiv(lows, rsiSeries) {
+  const pl = pivotLows(lows);
+  if (pl.length < 2) return false;
+  const [i1, i2] = pl.slice(-2);
+  return lows[i2] < lows[i1] && (rsiSeries[i2] || 0) > (rsiSeries[i1] || 0);
+}
+
+function bearishDiv(highs, rsiSeries) {
+  const ph = pivotHighs(highs);
+  if (ph.length < 2) return false;
+  const [i1, i2] = ph.slice(-2);
+  return highs[i2] > highs[i1] && (rsiSeries[i2] || 0) < (rsiSeries[i1] || 0);
+}
+
+// ── Fetch from Twelve Data ────────────────────────────────
+async function fetchSymbol(symbol) {
+  const url = `https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(symbol)}&interval=${INTERVAL}&outputsize=210&apikey=${TWELVE_API_KEY}`;
+  const res = await axios.get(url, { timeout: 15000 });
+  if (!res.data.values || res.data.status === "error") {
+    throw new Error(res.data.message || `No data for ${symbol}`);
+  }
+  const rows = [...res.data.values].reverse();
+  return {
+    opens:  rows.map(r => parseFloat(r.open)),
+    highs:  rows.map(r => parseFloat(r.high)),
+    lows:   rows.map(r => parseFloat(r.low)),
+    closes: rows.map(r => parseFloat(r.close)),
+  };
+}
+
+// ── Telegram ─────────────────────────────────────────────
+async function sendTelegram(msg) {
+  await axios.post(`https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage`, {
+    chat_id: CHAT_ID, text: msg, parse_mode: "HTML",
+  });
+}
+
+// ── Email ────────────────────────────────────────────────
+async function sendEmail(subject, html) {
+  await axios.post(`${process.env.PROXY_INTEGRATION_URL}/emails/send`, {
+    to: ALERT_EMAIL, subject, html, text: subject,
+  }, { headers: { "x-api-key": window.config?.apiKey } });
+}
+
+// ── Main scan ────────────────────────────────────────────
+export async function runScan(cooldownRef, onLog) {
+  const sessions = getSessions();
+  const sessionLabel = sessions.join(" / ");
+  const now = new Date().toISOString().replace("T", " ").substring(0, 16) + " UTC";
+
+  const marketData = {};
+  const newSignals = [];
+
+  for (const symbol of SYMBOLS) {
+    try {
+      onLog?.(`Scanning ${symbol}…`);
+      const { highs, lows, closes } = await fetchSymbol(symbol);
+
+      const price  = closes[closes.length - 1];
+      const rsi    = calcRSI(closes);
+      const sma200 = calcSMA200(closes);
+      const atr    = calcATR(highs, lows, closes);
+      const trend  = sma200 ? (price > sma200 ? "BULLISH" : "BEARISH") : null;
+      const rsiSeries = calcRSISeries(closes);
+
+      marketData[symbol] = { price, rsi, sma200, atr, trend };
+
+      // Cooldown
+      const lastTime = cooldownRef.current[symbol] || 0;
+      if (Date.now() - lastTime < COOLDOWN_MS) {
+        onLog?.(`${symbol}: cooldown active`);
+        continue;
+      }
+
+      // Signal detection
+      let signalType = null;
+      if (rsi != null && atr != null) {
+        if (rsi < 35 || bullishDiv(lows, rsiSeries)) signalType = "BUY";
+        else if (rsi > 65 || bearishDiv(highs, rsiSeries)) signalType = "SELL";
+      }
+
+      if (!signalType) continue;
+
+      const trendAligned =
+        (signalType === "BUY" && trend === "BULLISH") ||
+        (signalType === "SELL" && trend === "BEARISH");
+
+      const entry = price;
+      const sl = signalType === "BUY"
+        ? parseFloat((entry - atr * ATR_SL_MULT).toFixed(5))
+        : parseFloat((entry + atr * ATR_SL_MULT).toFixed(5));
+      const trailingStop = signalType === "BUY"
+        ? parseFloat((entry - atr * ATR_TS_MULT).toFixed(5))
+        : parseFloat((entry + atr * ATR_TS_MULT).toFixed(5));
+
+      const label = trendAligned ? "Aligned" : "Counter";
+      cooldownRef.current[symbol] = Date.now();
+
+      const signal = {
+        symbol, type: signalType, session: sessionLabel,
+        entry, sl, trailing_stop: trailingStop,
+        trend, trend_aligned: trendAligned,
+        rsi, label, outcome: "OPEN", time: now,
+      };
+
+      // Save to entity
+      await Signal.create(signal);
+      newSignals.push(signal);
+      marketData[symbol].signal = signal;
+
+      onLog?.(`${symbol}: ${signalType} signal generated`);
+
+      // Telegram
+      const tgMsg =
+        `📊 <b>${signalType} — ${symbol}</b>\n` +
+        `🕐 ${sessionLabel}\n` +
+        `💰 Entry: <b>${entry}</b>\n` +
+        `🛑 SL: ${sl}\n` +
+        `📉 T.Stop: ${trailingStop}\n` +
+        `📈 Trend: ${trend} ${trendAligned ? "✅ Aligned" : "⚠️ Counter"}\n` +
+        `📊 RSI: ${rsi}\n` +
+        `⏰ ${now}`;
+
+      await sendTelegram(tgMsg).catch(e => onLog?.(`Telegram error: ${e.message}`));
+
+      // Email — quality setups only
+      if (isHighQuality(trendAligned)) {
+        const color = signalType === "BUY" ? "#22d3a0" : "#f87171";
+        const emailHtml = `
+          <div style="font-family:sans-serif;max-width:520px;margin:0 auto;background:#0a0e1a;color:#e2e8f0;padding:28px;border-radius:12px;border:1px solid #222840">
+            <h2 style="color:${color};margin:0 0 20px;font-size:20px">
+              ${signalType === "BUY" ? "🟢" : "🔴"} Quality Setup: ${signalType} ${symbol}
+            </h2>
+            <table style="width:100%;border-collapse:collapse;font-size:14px;line-height:2">
+              <tr><td style="color:#64748b;width:120px">Session</td><td style="font-weight:600">${sessionLabel}</td></tr>
+              <tr><td style="color:#64748b">Entry</td><td style="font-weight:700;color:${color}">${entry}</td></tr>
+              <tr><td style="color:#64748b">Stop Loss</td><td style="color:#f87171">${sl}</td></tr>
+              <tr><td style="color:#64748b">Trailing Stop</td><td>${trailingStop}</td></tr>
+              <tr><td style="color:#64748b">Trend</td><td>${trend} ✅ Aligned</td></tr>
+              <tr><td style="color:#64748b">RSI</td><td>${rsi}</td></tr>
+              <tr><td style="color:#64748b">Time</td><td>${now}</td></tr>
+            </table>
+            <p style="margin-top:20px;font-size:11px;color:#64748b;border-top:1px solid #222840;padding-top:12px">
+              RonFX Gold Signals — Quality Setup Alert (Trend-Aligned, NY Session)
+            </p>
+          </div>`;
+        await sendEmail(`🔔 Quality Setup: ${signalType} ${symbol} @ ${entry}`, emailHtml)
+          .catch(e => onLog?.(`Email error: ${e.message}`));
+        onLog?.(`${symbol}: quality setup email sent`);
+      }
+
+    } catch (err) {
+      marketData[symbol] = { error: err.message };
+      onLog?.(`${symbol} error: ${err.message}`);
+    }
+  }
+
+  return { marketData, newSignals, sessions, scannedAt: now };
+}
+
+// ── Hook ─────────────────────────────────────────────────
+export function useSignalEngine() {
+  const [marketData, setMarketData] = useState({});
+  const [sessions, setSessions] = useState(getSessions());
+  const [lastScan, setLastScan] = useState(null);
+  const [scanning, setScanning] = useState(false);
+  const [logs, setLogs] = useState([]);
+  const cooldownRef = useRef({});
+
+  const log = useCallback((msg) => {
+    setLogs(prev => [`[${new Date().toLocaleTimeString()}] ${msg}`, ...prev].slice(0, 50));
+  }, []);
+
+  const scan = useCallback(async () => {
+    if (scanning) return;
+    setScanning(true);
+    log("Starting scan…");
+    const result = await runScan(cooldownRef, log);
+    setMarketData(result.marketData);
+    setSessions(result.sessions);
+    setLastScan(result.scannedAt);
+    setScanning(false);
+    log(`Scan complete. ${result.newSignals.length} new signal(s).`);
+  }, [scanning, log]);
+
+  // Auto-scan every 5 minutes
+  useEffect(() => {
+    scan();
+    const interval = setInterval(scan, 5 * 60 * 1000);
+    return () => clearInterval(interval);
+  }, []);
+
+  return { marketData, sessions, lastScan, scanning, logs, scan };
+}

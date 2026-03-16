@@ -1,0 +1,123 @@
+import { useState, useEffect } from "react";
+import { Signal } from "@/entities/Signal";
+
+const SYMBOLS = ["XAU/USD", "GBP/USD", "SPY", "QQQ"];
+const SESSION_NAMES = ["Asia", "London", "New York", "Off-Hours"];
+
+function computeStats(signals) {
+  const closed = signals.filter(s => s.outcome === "WIN" || s.outcome === "LOSS");
+  const wins   = closed.filter(s => s.outcome === "WIN");
+  const losses = closed.filter(s => s.outcome === "LOSS");
+  const pending = signals.filter(s => s.outcome === "OPEN").length;
+
+  const by_asset = {};
+  for (const sym of SYMBOLS) {
+    const t = closed.filter(s => s.symbol === sym);
+    const w = t.filter(s => s.outcome === "WIN");
+    by_asset[sym] = { total: t.length, wins: w.length, losses: t.length - w.length, win_rate: t.length ? parseFloat((w.length / t.length * 100).toFixed(1)) : 0 };
+  }
+
+  const by_session = {};
+  for (const sess of SESSION_NAMES) {
+    const t = closed.filter(s => (s.session || "").includes(sess));
+    const w = t.filter(s => s.outcome === "WIN");
+    by_session[sess] = { total: t.length, wins: w.length, losses: t.length - w.length, win_rate: t.length ? parseFloat((w.length / t.length * 100).toFixed(1)) : 0 };
+  }
+
+  return {
+    total: closed.length,
+    wins: wins.length,
+    losses: losses.length,
+    pending,
+    win_rate: closed.length ? parseFloat((wins.length / closed.length * 100).toFixed(1)) : 0,
+    by_asset,
+    by_session,
+  };
+}
+
+export default function Statistics() {
+  const [stats, setStats] = useState(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    loadStats();
+    const interval = setInterval(loadStats, 30000);
+    return () => clearInterval(interval);
+  }, []);
+
+  async function loadStats() {
+    const signals = await Signal.list("-createdAt", 500);
+    setStats(computeStats(signals));
+    setLoading(false);
+  }
+
+  if (loading) return <div className="loading-spinner">⏳ Loading statistics…</div>;
+
+  const noData = !stats || stats.total === 0;
+
+  return (
+    <div>
+      <div className="page-header">
+        <h1 className="page-title">Win Rate Statistics</h1>
+      </div>
+
+      {noData ? (
+        <div className="empty-state">
+          <div className="empty-icon">📊</div>
+          <p>Win rate stats will appear once trades are completed (marked WIN or LOSS).</p>
+        </div>
+      ) : (
+        <>
+          <div className="stat-hero-row">
+            <div className="hero-card"><div className="hero-num">{stats.total}</div><div className="hero-label">Total Trades</div></div>
+            <div className="hero-card"><div className="hero-num green">{stats.wins}</div><div className="hero-label">Wins</div></div>
+            <div className="hero-card"><div className="hero-num red">{stats.losses}</div><div className="hero-label">Losses</div></div>
+            <div className="hero-card"><div className="hero-num">{stats.pending}</div><div className="hero-label">Open</div></div>
+            <div className="hero-card">
+              <div className={`hero-num ${stats.win_rate >= 50 ? "green" : "red"}`}>{stats.win_rate}%</div>
+              <div className="hero-label">Win Rate</div>
+            </div>
+          </div>
+
+          <div className="stats-grid">
+            <div className="stats-card">
+              <h3 className="stats-card-title">By Asset</h3>
+              <table className="data-table">
+                <thead><tr><th>Asset</th><th>Trades</th><th>Wins</th><th>Losses</th><th>Win Rate</th></tr></thead>
+                <tbody>
+                  {Object.entries(stats.by_asset).map(([sym, s]) => s.total > 0 && (
+                    <tr key={sym}>
+                      <td><strong>{sym}</strong></td>
+                      <td>{s.total}</td>
+                      <td className="green">{s.wins}</td>
+                      <td className="red">{s.losses}</td>
+                      <td><span className="wr-bar-wrap"><span className="wr-bar" style={{ width: s.win_rate + "%" }} /></span>{s.win_rate}%</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="stats-card">
+              <h3 className="stats-card-title">By Session</h3>
+              <table className="data-table">
+                <thead><tr><th>Session</th><th>Trades</th><th>Wins</th><th>Losses</th><th>Win Rate</th></tr></thead>
+                <tbody>
+                  {Object.entries(stats.by_session).map(([sess, s]) => s.total > 0 && (
+                    <tr key={sess}>
+                      <td><strong>{sess}</strong></td>
+                      <td>{s.total}</td>
+                      <td className="green">{s.wins}</td>
+                      <td className="red">{s.losses}</td>
+                      <td><span className="wr-bar-wrap"><span className="wr-bar" style={{ width: s.win_rate + "%" }} /></span>{s.win_rate}%</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
